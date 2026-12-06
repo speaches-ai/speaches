@@ -8,7 +8,14 @@
 
     I'm using newer Docker Compose features. If you are using an older version of Docker Compose, you may need need to update.
 
-Download the necessary Docker Compose files
+Create a directory for the Compose files and change into it:
+
+```bash
+mkdir -p speaches
+cd speaches
+```
+
+Download the base Compose file and the override file for your hardware. Run the commands from the directory you just created:
 
 === "CUDA"
 
@@ -35,11 +42,19 @@ Download the necessary Docker Compose files
     export COMPOSE_FILE=compose.cpu.yaml
     ```
 
-Start the service
+The `COMPOSE_FILE` environment variable tells Docker Compose to combine `compose.yaml` with the selected hardware override. Start the service from the same directory:
 
 ```bash
 docker compose up --detach
 ```
+
+Check that the server is healthy:
+
+```bash
+curl http://localhost:8000/health
+```
+
+The API is available at `http://localhost:8000`. Continue with [speech-to-text setup](./usage/speech-to-text.md) or [text-to-speech setup](./usage/text-to-speech.md) to download a model. To stop the service, run `docker compose down` from the Compose directory.
 
 ??? note "Build from source"
 
