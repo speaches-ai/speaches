@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import anyio
+from faster_whisper.utils import get_assets_path
 from httpx import AsyncClient
+import numpy as np
 import pytest
 
-from speaches.routers.vad import MODEL_ID, SpeechTimestamp
+from speaches.executors.silero_vad_v5 import MODEL_ID, SileroVADModel, SpeechTimestamp
 
 FILE_PATH = "audio.wav"
 ENDPOINT = "/v1/audio/speech/timestamps"
@@ -22,6 +24,24 @@ async def test_speech_timestamps_basic(aclient: AsyncClient) -> None:
     data = res.json()
     speech_timestamps = [SpeechTimestamp.model_validate(x) for x in data]
     assert len(speech_timestamps) == 1
+
+
+def test_silero_vad_limits_both_sessions_threads() -> None:
+    assets = Path(get_assets_path())
+    model = SileroVADModel(
+        assets / "silero_encoder_v5.onnx",
+        assets / "silero_decoder_v5.onnx",
+        [("CPUExecutionProvider", {})],
+    )
+    for session in (model.encoder_session, model.decoder_session):
+        options = session.get_session_options()
+        assert options.inter_op_num_threads == 1
+        assert options.intra_op_num_threads == 1
+
+    audio = np.random.default_rng(0).normal(0, 0.001, (1, 512 * 16)).astype(np.float32)
+    probabilities = model(audio)
+    assert probabilities.shape == (1, 16, 1)
+    assert np.isfinite(probabilities).all()
 
 
 # TODO: add more tests

@@ -80,8 +80,9 @@ class SileroVADModel:
         import onnxruntime
 
         opts = onnxruntime.SessionOptions()
-        # opts.inter_op_num_threads = 1
-        # opts.intra_op_num_threads = 1
+        # VAD runs small decoder windows frequently; avoid spinning a thread pool for each session.
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
         # opts.enable_cpu_mem_arena = False
         # opts.log_severity_level = 4
 
