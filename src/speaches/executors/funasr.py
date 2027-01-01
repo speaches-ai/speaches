@@ -7,14 +7,14 @@ FunASR models are tagged with ``library_name: funasr`` and
 ``pipeline_tag: automatic-speech-recognition`` on the HuggingFace Hub, which is
 how they are matched to this executor.
 
-The ``funasr`` package (and ``torch``) are optional dependencies, so they are
-imported lazily inside the model manager. Install them with::
+Install the optional FunASR backend from the project root with::
 
-    pip install speaches[funasr]
+    uv sync --frozen --extra funasr
 """
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 import logging
 from typing import TYPE_CHECKING, TypedDict
 
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from funasr import AutoModel
 
     from speaches.config import Device, FunasrConfig
+    from speaches.executors.shared.base_model_manager import SelfDisposingModel
 
 LIBRARY_NAME = "funasr"
 TASK_NAME_TAG = "automatic-speech-recognition"
@@ -124,13 +125,19 @@ class FunasrModelManager(BaseModelManager["AutoModel"]):
             return "cuda" if torch.cuda.is_available() else "cpu"
         return device
 
+    def load_model(self, model_id: str) -> SelfDisposingModel[AutoModel]:
+        # Check before the base manager records this model in /api/ps.
+        if find_spec("funasr") is None:
+            raise APIProxyError(
+                "The FunASR backend is not installed.",
+                hint="Run `uv sync --frozen --extra funasr` in the Speaches checkout and restart the server.",
+                status_code=503,
+            )
+        return super().load_model(model_id)
+
     def _load_fn(self, model_id: str) -> AutoModel:
-        try:
-            from funasr import AutoModel
-        except ImportError as e:
-            raise ImportError(
-                "The 'funasr' package is required to use FunASR models. Install it with: pip install speaches[funasr]"
-            ) from e
+        from funasr import AutoModel
+
         model_files = funasr_model_registry.get_model_files(model_id)
         return AutoModel(
             model=str(model_files["model_dir"]),
@@ -152,13 +159,14 @@ class FunasrModelManager(BaseModelManager["AutoModel"]):
                 hint="Use response_format='text' or response_format='json'.",
                 status_code=400,
             )
-        from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
         audio_data = request.audio.data
         if request.audio.sample_rate != SAMPLE_RATE:
             audio_data = resample_audio_data(audio_data, request.audio.sample_rate, SAMPLE_RATE)
 
         with self.load_model(request.model) as model:
+            from funasr.utils.postprocess_utils import rich_transcription_postprocess
+
             # TODO: warn on unsupported params (temperature, timestamp_granularities, ...)
             # TODO: use request.speech_segments for chunking long audio
             results = model.generate(

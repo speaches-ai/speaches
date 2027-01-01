@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from importlib.util import find_spec
 import io
+import sys
 from typing import TYPE_CHECKING
 import wave
 
@@ -53,7 +55,14 @@ async def test_funasr_http_transcription(
     wav_upload: tuple[str, bytes, str],
     response_format: str,
     language: str | None,
+    mocker: MockerFixture,
 ) -> None:
+    if find_spec("funasr") is None:
+        # CI installs the default dependencies. Keep exercising the full HTTP path.
+        postprocess = mocker.Mock()
+        postprocess.rich_transcription_postprocess.return_value = "hello"
+        mocker.patch("speaches.executors.funasr.find_spec", return_value=True)
+        mocker.patch.dict(sys.modules, {"funasr.utils.postprocess_utils": postprocess})
     data = {"model": MODEL_ID, "response_format": response_format}
     if language is not None:
         data["language"] = language
@@ -102,4 +111,26 @@ async def test_funasr_http_rejects_unsupported_options_before_starting_response(
     assert response.status_code == 400
     assert response.headers["content-type"] == "application/json"
     assert rejected_option in response.json()["detail"]
+    funasr_model.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_missing_funasr_extra(
+    aclient: AsyncClient,
+    funasr_model: MagicMock,
+    wav_upload: tuple[str, bytes, str],
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.dict(sys.modules, {"funasr": None})
+    mocker.patch(
+        "speaches.routers.misc.get_model_card_data_or_raise",
+        return_value=ModelCardData(library_name="funasr", pipeline_tag="automatic-speech-recognition"),
+    )
+    response = await aclient.post("/v1/audio/transcriptions", data={"model": MODEL_ID}, files={"file": wav_upload})
+    assert response.status_code == 503
+    assert "uv sync --frozen --extra funasr" in response.json()["hint"]
+
+    load = await aclient.post(f"/api/ps/{MODEL_ID}")
+    assert load.status_code == 503
+    assert MODEL_ID not in (await aclient.get("/api/ps")).json()["models"]
     funasr_model.generate.assert_not_called()
