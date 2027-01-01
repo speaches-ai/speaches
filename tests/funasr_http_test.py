@@ -46,7 +46,18 @@ def wav_upload() -> tuple[str, bytes, str]:
     return "sample.wav", buffer.getvalue(), "audio/wav"
 
 
+@pytest.fixture
+def installed_funasr(mocker: MockerFixture) -> None:
+    if find_spec("funasr") is None:
+        # CI installs the default dependencies. Keep exercising the full HTTP path.
+        postprocess = mocker.Mock()
+        postprocess.rich_transcription_postprocess.return_value = "hello"
+        mocker.patch("speaches.executors.funasr.find_spec", return_value=True)
+        mocker.patch.dict(sys.modules, {"funasr.utils.postprocess_utils": postprocess})
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("installed_funasr")
 @pytest.mark.parametrize("response_format", ["json", "text"])
 @pytest.mark.parametrize("language", [None, "zh"])
 async def test_funasr_http_transcription(
@@ -55,14 +66,7 @@ async def test_funasr_http_transcription(
     wav_upload: tuple[str, bytes, str],
     response_format: str,
     language: str | None,
-    mocker: MockerFixture,
 ) -> None:
-    if find_spec("funasr") is None:
-        # CI installs the default dependencies. Keep exercising the full HTTP path.
-        postprocess = mocker.Mock()
-        postprocess.rich_transcription_postprocess.return_value = "hello"
-        mocker.patch("speaches.executors.funasr.find_spec", return_value=True)
-        mocker.patch.dict(sys.modules, {"funasr.utils.postprocess_utils": postprocess})
     data = {"model": MODEL_ID, "response_format": response_format}
     if language is not None:
         data["language"] = language
@@ -134,3 +138,31 @@ async def test_missing_funasr_extra(
     assert load.status_code == 503
     assert MODEL_ID not in (await aclient.get("/api/ps")).json()["models"]
     funasr_model.generate.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("installed_funasr")
+@pytest.mark.parametrize("response_format", ["json", "text"])
+@pytest.mark.parametrize("sample", [0, 1])
+async def test_funasr_http_only_skips_digital_silence(
+    aclient: AsyncClient,
+    funasr_model: MagicMock,
+    response_format: str,
+    sample: int,
+) -> None:
+    # The VAD fixture returns no segments for both silence and quiet audio.
+    response = await aclient.post(
+        "/v1/audio/transcriptions",
+        data={"model": MODEL_ID, "response_format": response_format},
+        files={"file": ("quiet.pcm", sample.to_bytes(2, "little") * 1600, "audio/pcm")},
+    )
+
+    assert response.status_code == 200
+    text = response.json()["text"] if response_format == "json" else response.text
+    if sample:
+        assert text == "hello"
+        funasr_model.generate.assert_called_once()
+    else:
+        assert text == ""
+        funasr_model.generate.assert_not_called()
+        assert MODEL_ID not in (await aclient.get("/api/ps")).json()["models"]

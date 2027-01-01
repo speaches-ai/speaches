@@ -125,14 +125,18 @@ class FunasrModelManager(BaseModelManager["AutoModel"]):
             return "cuda" if torch.cuda.is_available() else "cpu"
         return device
 
-    def load_model(self, model_id: str) -> SelfDisposingModel[AutoModel]:
-        # Check before the base manager records this model in /api/ps.
+    @staticmethod
+    def _require_backend() -> None:
         if find_spec("funasr") is None:
             raise APIProxyError(
                 "The FunASR backend is not installed.",
                 hint="Run `uv sync --frozen --extra funasr` in the Speaches checkout and restart the server.",
                 status_code=503,
             )
+
+    def load_model(self, model_id: str) -> SelfDisposingModel[AutoModel]:
+        # Check before the base manager records this model in /api/ps.
+        self._require_backend()
         return super().load_model(model_id)
 
     def _load_fn(self, model_id: str) -> AutoModel:
@@ -161,6 +165,13 @@ class FunasrModelManager(BaseModelManager["AutoModel"]):
             )
 
         audio_data = request.audio.data
+        # VAD can miss quiet speech. Only skip inference for digital silence.
+        if not audio_data.any():
+            self._require_backend()
+            if request.response_format == "text":
+                return "", "text/plain"
+            return openai.types.audio.Transcription(text="")
+
         if request.audio.sample_rate != SAMPLE_RATE:
             audio_data = resample_audio_data(audio_data, request.audio.sample_rate, SAMPLE_RATE)
 
